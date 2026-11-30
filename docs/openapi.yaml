@@ -1,0 +1,292 @@
+openapi: 3.1.0
+info:
+  title: T-Travel Split API
+  version: 0.1.0
+  description: Единый контракт API для совместных поездок, учёта расходов, оптимизации долгов и споров.
+
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Local development server
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Уникальный UUID ключ запроса для безопасной повторной отправки из офлайн-очереди.
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+    TripCreate:
+      type: object
+      required: [title, currency]
+      properties:
+        title:
+          type: string
+          example: "Алтай 2026"
+        currency:
+          type: string
+          default: "RUB"
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+
+    Trip:
+      allOf:
+        - $ref: "#/components/schemas/TripCreate"
+        - type: object
+          required: [id, created_at]
+          properties:
+            id:
+              type: string
+              format: uuid
+            invite_code:
+              type: string
+            created_at:
+              type: string
+              format: date-time
+
+    ExpenseSplitInput:
+      type: object
+      required: [user_id, amount]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          format: float
+
+    ExpenseCreate:
+      type: object
+      required: [title, amount, paid_by_id, splits]
+      properties:
+        title:
+          type: string
+          example: "Ужин в кафе"
+        amount:
+          type: number
+          format: float
+          example: 4500.0
+        currency:
+          type: string
+          default: "RUB"
+        paid_by_id:
+          type: string
+          format: uuid
+        receipt_url:
+          type: string
+          nullable: true
+        splits:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExpenseSplitInput"
+
+    Expense:
+      allOf:
+        - $ref: "#/components/schemas/ExpenseCreate"
+        - type: object
+          required: [id, trip_id, status, created_at]
+          properties:
+            id:
+              type: string
+              format: uuid
+            trip_id:
+              type: string
+              format: uuid
+            status:
+              type: string
+              enum: [active, disputed, resolved]
+            created_at:
+              type: string
+              format: date-time
+
+    TransferSuggestion:
+      type: object
+      required: [from_user_id, to_user_id, amount]
+      properties:
+        from_user_id:
+          type: string
+          format: uuid
+        to_user_id:
+          type: string
+          format: uuid
+        amount:
+          type: number
+          format: float
+
+    DisputeCreate:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          example: "Я не заказывал напитки"
+
+    PlanItemCreate:
+      type: object
+      required: [title, day_number]
+      properties:
+        title:
+          type: string
+        description:
+          type: string
+          nullable: true
+        day_number:
+          type: integer
+          minimum: 1
+        scheduled_at:
+          type: string
+          format: date-time
+          nullable: true
+
+security:
+  - BearerAuth: []
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: OK
+
+  /trips:
+    get:
+      summary: Список поездок пользователя
+      responses:
+        "200":
+          description: Список поездок
+    post:
+      summary: Создать поездку
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TripCreate"
+      responses:
+        "201":
+          description: Поездка создана
+
+  /trips/{trip_id}/expenses:
+    get:
+      summary: Список расходов поездки
+      parameters:
+        - name: trip_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Список расходов
+    post:
+      summary: Добавить расход
+      parameters:
+        - name: trip_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExpenseCreate"
+      responses:
+        "201":
+          description: Расход добавлен
+
+  /trips/{trip_id}/finances/settlements:
+    get:
+      summary: Оптимальный граф переводов (минимизация транзакций)
+      parameters:
+        - name: trip_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Список оптимальных переводов
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TransferSuggestion"
+
+  /expenses/{expense_id}/disputes:
+    post:
+      summary: Открыть спор по расходу
+      parameters:
+        - name: expense_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DisputeCreate"
+      responses:
+        "201":
+          description: Спор создан
+
+  /trips/{trip_id}/plan:
+    get:
+      summary: План поездки по дням
+      parameters:
+        - name: trip_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Элементы плана
+    post:
+      summary: Добавить событие в план поездки
+      parameters:
+        - name: trip_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanItemCreate"
+      responses:
+        "201":
+          description: Элемент плана добавлен
